@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Restore Spell Trap selection and casting from dnd5e compendiums when the system blocks direct use of the source Item.
+- Replay saved spell areas through the dnd5e Region workflow when available.
+- Allow players to disarm discovered Alarm Traps.
+- Use Foundry's data-field deletion operator when resetting disarm history, including on Foundry 14.371.
+- Match the runtime version shown in the public API and logs to the module manifest.
+
 ## 1.0.1
 
 - Extracted runtime responsibilities from `main.mjs` into `core`, `triggers`, `payloads`, `ui`, and `integrations`, preserving all 409 original function bodies, settings, flags and hook registrations.

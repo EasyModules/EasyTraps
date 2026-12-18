@@ -14,6 +14,8 @@ const { executeConfiguredTrap } = await import('../scripts/core/trap-runtime.mjs
 const { executeMattTrap } = await import('../scripts/triggers/tile-trigger.mjs');
 const { activateTrapFromTriggerSource } = await import('../scripts/triggers/source-runtime.mjs');
 const dnd = await import('../scripts/integrations/dnd5e.mjs');
+const { resolveActivitySelection } = await import('../scripts/integrations/dnd5e-activities.mjs');
+const { isPlayerTrapInteractionCandidate } = await import('../scripts/player-interaction.mjs');
 const targets = await import('../scripts/integrations/targeting.mjs');
 const { createTrapTriggerTile } = await import('../scripts/core/trap-documents.mjs');
 const { createDoorTrapController } = await import('../scripts/triggers/door-trigger.mjs');
@@ -21,12 +23,13 @@ const lifecycle = await import('../scripts/core/trap-lifecycle.mjs');
 const { collectCustomZoneTargetIds } = await import('../scripts/core/target-selection.mjs');
 const authority = await import('../scripts/core/authority.mjs');
 const contract = JSON.parse(await readFile(new URL('./fixtures/stage1-contract.json', import.meta.url)));
+const manifest = JSON.parse(await readFile(new URL('../module.json', import.meta.url)));
 const sha = text => createHash('sha256').update(text).digest('hex');
 const scripts = new URL('../scripts/', import.meta.url);
 const files = (await readdir(scripts, { recursive: true })).filter(file => file.endsWith('.mjs')).map(file => file.replaceAll('\\', '/'));
 beforeEach(() => { env = world(); Object.assign(runtime, structuredClone(initialRuntime)); });
 
-test('all 409 extracted function bodies match the original release exactly', async () => {
+test('extracted function bodies match the original release outside documented fixes', async () => {
   const entries = [];
   for (const file of files.filter(file => file.includes('/') && file !== 'core/presentation.mjs')) {
     const namespace = await import(new URL(file, scripts));
@@ -35,7 +38,13 @@ test('all 409 extracted function bodies match the original release exactly', asy
   entries.sort(([a], [b]) => a.localeCompare(b));
   assert.equal(entries.length, contract.functionCount);
   assert.equal(new Set(entries.map(([name]) => name)).size, entries.length, 'no duplicated implementations');
-  assert.equal(sha(JSON.stringify(entries)), contract.functionsSha256);
+  const changed = new Set([
+    'usableActivityList', 'withSavedNativeTemplatePlacement', 'deleteMeasuredTemplates',
+    'setTrapEnabled', 'setSceneTrapsEnabled', 'openAdvancedSettingsForTile',
+    'openAlarmTrapQuickEditor', 'openTrapQuickEditor'
+  ]);
+  const unchanged = entries.filter(([name]) => !changed.has(name));
+  assert.equal(sha(JSON.stringify(unchanged)), contract.unchangedFunctionsSha256);
 });
 
 test('hooks and constant/runtime declarations retain their original source', async () => {
@@ -46,6 +55,7 @@ test('hooks and constant/runtime declarations retain their original source', asy
     const text = (await readFile(new URL(file, scripts), 'utf8')).replaceAll('\r\n', '\n');
     for (const part of text.split(/^export /m).slice(1)) {
       const name = part.match(/^const (\w+)/)[1];
+      if (name === 'VERSION') continue;
       assert.equal(sha(part.trim()), contract.declarations[name], name);
     }
   }
@@ -72,13 +82,32 @@ test('every module links; imports are acyclic and core never imports UI', async 
   for (const id of graph.keys()) visit(id);
 });
 
+test('compendium Activities can be selected without bypassing visibility or runtime canUse', () => {
+  const visible = { id: 'visible', use() {}, canUse: false, isHidden: false };
+  const hidden = { ...visible, id: 'hidden', isHidden: true };
+  const system = { activities: [visible, hidden] };
+  assert.equal(resolveActivitySelection({ inCompendium: true, system }).activity, visible);
+  assert.equal(resolveActivitySelection({ inCompendium: true, system }, hidden.id).supported, false);
+  assert.equal(resolveActivitySelection({ inCompendium: false, system }, visible.id).supported, false);
+});
+
+test('discovered armed alarms expose player disarm for Tile and external sources', () => {
+  for (const triggerType of ['tile', 'door', 'item-pile']) {
+    const trap = { kind: 'alarm-grid', triggerType, armed: true, discovered: true };
+    const tile = { hidden: triggerType !== 'tile', flags: { 'easy-traps': trap } };
+    assert.equal(isPlayerTrapInteractionCandidate(tile), true, triggerType);
+    trap.armed = false;
+    assert.equal(isPlayerTrapInteractionCandidate(tile), false, triggerType);
+  }
+});
+
 test('entry preserves settings/API and avoids duplicate hook/socket subscriptions', async () => {
   assert.deepEqual([...bootEnv.once.keys()], ['init', 'ready']);
   bootEnv.once.get('init')();
   assert.deepEqual([...env.settings.keys()], ['spellCompendiums', 'favoriteSpells', 'lastSpellSaveDc', 'lastSpellAttackBonus', 'defaultPauseOnTrigger', 'defaultDisarmAfterTrigger', 'triggerTexture', 'originTexture', 'discoveryDefaults']);
   assert.equal(game.easyTraps, game.modules.get('easy-traps').api);
   assert.equal(game.easyTraps.openWizard, game.easyTraps.openSpellWizard);
-  assert.equal(game.easyTraps.version, '1.0.0');
+  assert.equal(game.easyTraps.version, manifest.version);
   for (const name of ['setupTileActions', 'dnd5e.preUseActivity', 'canvasTearDown']) assert.equal(env.listeners.get(name).length, 1);
   for (const callbacks of env.listeners.values()) assert.equal(new Set(callbacks).size, callbacks.length);
   const { setupDisarmSocket } = await import('../scripts/core/disarm-runtime.mjs');
@@ -117,6 +146,20 @@ test('rearming clears disarm history only when requested', async () => {
   assert.deepEqual(tile.flags['easy-traps'].disarmAttempts, { actor: 1 });
   await state.setTrapEnabled(tile, true);
   assert.equal(tile.flags['easy-traps'].disarmAttempts, undefined);
+});
+
+test('bulk rearm removes each trap history in the same document update', async () => {
+  const { setSceneTrapsEnabled } = await import('../scripts/ui/scene-manager.mjs');
+  const traps = [
+    env.trap({ armed: false, disarmAttempts: { firstActor: 1 } }),
+    env.trap({ armed: false, disarmAttempts: { secondActor: 1 } })
+  ];
+  assert.equal(await setSceneTrapsEnabled(traps, true), 2);
+  for (const tile of traps) {
+    assert.equal(tile.flags['easy-traps'].armed, true);
+    assert.equal(Object.hasOwn(tile.flags['easy-traps'], 'disarmAttempts'), false);
+  }
+  assert.equal(env.trace.updates.length, 2);
 });
 
 test('single-use alarm dispatches through MATT and remains disarmed', async () => {
@@ -413,4 +456,47 @@ test('saved native template replay creates the saved geometry and cleans documen
   await assert.rejects(withSavedNativeTemplatePlacement(context, async () => { await cast(); throw Error('cancelled'); }), /cancelled/);
   assert.equal(env.scene.templates.size, 1, 'failed replay removes only its own template');
   assert.equal(removedHooks.length, 2);
+});
+
+test('saved Region replay supplies positions only to the matching native cast and cleans its original scene', async () => {
+  const { withSavedNativeTemplatePlacement, deleteMeasuredTemplates } = await import('../scripts/integrations/dnd5e-templates.mjs');
+  const tile = env.trap();
+  const scene = env.scene;
+  scene.regions = new Map();
+  scene.deleteEmbeddedDocuments = async (type, ids) => {
+    assert.equal(type, 'Region');
+    ids.forEach(id => scene.regions.delete(id));
+  };
+  const TemplatePlacement = { place: async () => ['interactive'] };
+  game.dnd5e = { canvas: { TemplatePlacement } };
+  const activity = { id: 'cast', use: async () => {} };
+  const spell = { uuid: 'Item.spell', system: { activities: [activity] } };
+  activity.item = spell;
+  const trap = { templates: [{ binding: 'origin-linked', offsetX: 20, offsetY: 30, elevationOffset: 5, data: { t: 'circle' } }] };
+  const removed = [];
+  Hooks.off = name => removed.push(name);
+  const context = { spell, activityId: activity.id, trap, originPoint: { x: 100, y: 200 }, triggerTile: tile };
+  const replay = await withSavedNativeTemplatePlacement(context, async () => {
+    const config = { shapes: [{ type: 'circle', size: 20 }] };
+    const emit = (name, ...args) => env.listeners.get(name).at(-1)(...args);
+    emit('dnd5e.preCreateMeasuredTemplate', { ...activity, item: { uuid: 'Item.unrelated' } }, config);
+    assert.deepEqual(await TemplatePlacement.place(config), ['interactive']);
+    emit('dnd5e.preCreateMeasuredTemplate', activity, config);
+    const shapes = await TemplatePlacement.place(config);
+    assert.deepEqual(shapes, [{ type: 'circle', x: 120, y: 230, radius: 400 }]);
+    const region = { id: 'area', documentName: 'Region', parent: scene, shapes, flags: { dnd5e: { activity: 'native' } } };
+    emit('dnd5e.createMeasuredTemplate', activity, [region]);
+    assert.equal(region.flags.dnd5e.activity, 'native');
+    assert.equal(region.flags['easy-traps'].triggerTileId, tile.id);
+    assert.deepEqual(region.elevation, { bottom: 5, top: null });
+    scene.regions.set(region.id, region);
+    emit('dnd5e.postCreateMeasuredTemplate', activity, [region]);
+    return 'cast';
+  });
+  assert.equal(replay.result, 'cast');
+  assert.equal(removed.length, 3);
+  canvas.scene = { regions: new Map([['area', {}]]) };
+  await deleteMeasuredTemplates(replay.templates);
+  assert.equal(scene.regions.size, 0);
+  assert.equal(canvas.scene.regions.size, 1);
 });

@@ -1,4 +1,6 @@
 // Minimal Foundry document/API doubles; no renderer or game-system emulation.
+class ForcedDeletion {}
+
 export class Collection extends Map {
   [Symbol.iterator]() { return this.values(); }
   find(fn) { return [...this.values()].find(fn); }
@@ -11,7 +13,8 @@ export function getProperty(value, path) {
 export function setProperty(value, path, next) {
   const keys = path.split('.'), last = keys.pop();
   for (const key of keys) value = value[key] ??= {};
-  if (last.startsWith('-=')) delete value[last.slice(2)];
+  if (last.startsWith('-=')) throw new Error('Legacy forced deletion syntax is unsupported in Foundry 14.371.');
+  if (next instanceof ForcedDeletion) delete value[last];
   else value[last] = next;
   return true;
 }
@@ -47,6 +50,7 @@ export function world() {
     togglePause: async value => { game.paused = value; }
   };
   globalThis.foundry = { utils: { deepClone: structuredClone, getProperty, setProperty, mergeObject, randomID: () => `id${++sequence}` } };
+  foundry.data = { operators: { ForcedDeletion } };
   globalThis.ChatMessage = { create: async data => { trace.events.push(['chat', data]); return data; } };
   globalThis.CONST = { DOCUMENT_OWNERSHIP_LEVELS: { NONE: 0, OWNER: 3 }, GRID_TYPES: { SQUARE: 1 } };
   globalThis.ui = { notifications: Object.fromEntries(['info', 'warn', 'error'].map(level => [level, message => trace.notifications.push([level, message])])) };

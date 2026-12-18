@@ -11,7 +11,7 @@ import { TRIGGER_TYPES, normalizeTriggerType, trapDiscoveryState } from "./trigg
  */
 
 const MODULE_ID = "easy-traps";
-const TRAP_KINDS = new Set(["spell-grid", "spell-floor"]);
+const TRAP_KINDS = new Set(["spell-grid", "spell-floor", "alarm-grid"]);
 
 export function isPlayerTrapInteractionCandidate(tile) {
   const trap = tile?.flags?.[MODULE_ID];

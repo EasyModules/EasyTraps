@@ -1,8 +1,12 @@
 import { TARGETING_PROFILES, WORKFLOW_MODES } from "../core/constants.mjs";
 
 export function usableActivityList(spell) {
+  // dnd5e blocks direct use of compendium Items. Select a visible source
+  // Activity here and let canUse validate the embedded runtime copy at cast time.
   return activityList(spell)
-    .filter(activity => activity && activity.use instanceof Function && activity.canUse !== false);
+    .filter(activity => activity && activity.use instanceof Function && (
+      activity.canUse !== false || (spell.inCompendium === true && activity.isHidden === false)
+    ));
 }
 
 export function resolveActivitySelection(spell, activityId = null) {

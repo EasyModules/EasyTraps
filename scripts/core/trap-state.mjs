@@ -78,7 +78,7 @@ export async function applyAdvancedSettingsToAllTraps(value, meta = {}, scene = 
 export async function setTrapEnabled(tile, enabled, { resetDisarmAttempts = Boolean(enabled) } = {}) {
   const changes = {
     [`flags.${MODULE_ID}.armed`]: Boolean(enabled),
-    ...(enabled && resetDisarmAttempts ? { [`flags.${MODULE_ID}.-=disarmAttempts`]: null } : {}),
+    ...(enabled && resetDisarmAttempts ? { [`flags.${MODULE_ID}.disarmAttempts`]: new foundry.data.operators.ForcedDeletion() } : {}),
     "flags.monks-active-tiles.active": mattActiveForTrap(trapData(tile), enabled)
   };
   await tile.update(changes);

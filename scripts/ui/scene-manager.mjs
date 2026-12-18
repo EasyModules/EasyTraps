@@ -116,7 +116,7 @@ export async function openAdvancedSettingsForTile(tile) {
     resolveItem: resolveItemReference,
     history: disarmHistoryView(trap),
     onClearHistory: async () => {
-      await tile.update({ [`flags.${MODULE_ID}.-=disarmAttempts`]: null });
+      await tile.update({ [`flags.${MODULE_ID}.disarmAttempts`]: new foundry.data.operators.ForcedDeletion() });
       refreshOpenSceneTrapManager();
       ui.notifications.info(`${displayName} disarm attempt history cleared.`);
     },
@@ -332,7 +332,7 @@ export async function setSceneTrapsEnabled(tiles, enabled) {
   const updates = documents.map(tile => ({
     _id: tile.id,
     [`flags.${MODULE_ID}.armed`]: Boolean(enabled),
-    ...(enabled ? { [`flags.${MODULE_ID}.-=disarmAttempts`]: null } : {}),
+    ...(enabled ? { [`flags.${MODULE_ID}.disarmAttempts`]: new foundry.data.operators.ForcedDeletion() } : {}),
     "flags.monks-active-tiles.active": mattActiveForTrap(trapData(tile), enabled)
   }));
   await scene.updateEmbeddedDocuments("Tile", updates);
@@ -554,7 +554,7 @@ export async function openAlarmTrapQuickEditor(tile, trap = trapData(tile)) {
     [`flags.${MODULE_ID}.pauseOnTrigger`]: result.pauseOnTrigger,
     [`flags.${MODULE_ID}.disarmAfterTrigger`]: result.disarmAfterTrigger,
     [`flags.${MODULE_ID}.armed`]: result.armed,
-    ...(result.armed && trap.armed === false ? { [`flags.${MODULE_ID}.-=disarmAttempts`]: null } : {}),
+    ...(result.armed && trap.armed === false ? { [`flags.${MODULE_ID}.disarmAttempts`]: new foundry.data.operators.ForcedDeletion() } : {}),
     "flags.monks-active-tiles.active": mattActiveForTrap(trap, result.armed)
   });
   await collapseNonSpatialAlarmOrigin(tile, { ...trap, alarm: result.alarm }, normalizeAlarmConfig(result.alarm));
@@ -633,7 +633,7 @@ export async function openTrapQuickEditor(tile) {
     [`flags.${MODULE_ID}.pauseOnTrigger`]: result.pauseOnTrigger,
     [`flags.${MODULE_ID}.disarmAfterTrigger`]: result.disarmAfterTrigger,
     [`flags.${MODULE_ID}.armed`]: result.armed,
-    ...(result.armed && trap.armed === false ? { [`flags.${MODULE_ID}.-=disarmAttempts`]: null } : {}),
+    ...(result.armed && trap.armed === false ? { [`flags.${MODULE_ID}.disarmAttempts`]: new foundry.data.operators.ForcedDeletion() } : {}),
     "flags.monks-active-tiles.active": mattActiveForTrap(trap, result.armed)
   });
   // Runtime spell copies are fingerprinted by source revision, Activity, save DC,

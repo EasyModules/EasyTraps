@@ -4,6 +4,9 @@ import { savedTemplatePlacements } from "../core/template-snapshots.mjs";
 import { findActivity, resolveEffectiveTarget } from "./dnd5e-activities.mjs";
 import { convertLengthUnits } from "./dnd5e-units.mjs";
 
+const savedRegionPlacements = new WeakMap();
+const regionPlacementAdapters = new WeakSet();
+
 export function abilityTemplateClass() {
   return game.dnd5e?.canvas?.AbilityTemplate
     ?? globalThis.dnd5e?.canvas?.AbilityTemplate
@@ -130,6 +133,11 @@ export async function withSavedNativeTemplatePlacement({ spell, activityId, trap
   const prepared = savedTemplatePlacements(trap, originPoint, triggerTile);
   if (!prepared.length) throw new Error("The trap has no saved spell-area geometry to replay.");
 
+  const regionPlacement = game.dnd5e?.canvas?.TemplatePlacement ?? globalThis.dnd5e?.canvas?.TemplatePlacement;
+  if (typeof regionPlacement?.place === "function") {
+    return withSavedRegionPlacement(regionPlacement, spell, activityId, trap, prepared, callback);
+  }
+
   const createdDocuments = [];
   let matched = false;
   let placementError = null;
@@ -178,13 +186,107 @@ export async function withSavedNativeTemplatePlacement({ spell, activityId, trap
   }
 }
 
-export async function deleteMeasuredTemplates(documents) {
-  const ids = (documents ?? []).map(document => document?.id).filter(Boolean);
-  if (!ids.length || !canvas.scene) return;
+async function withSavedRegionPlacement(TemplatePlacement, spell, activityId, trap, prepared, callback) {
+  if (!regionPlacementAdapters.has(TemplatePlacement)) {
+    // The native placement hook exposes the config but has no scripted position
+    // option. Substitute positions only for the specific config marked below.
+    const place = TemplatePlacement.place;
+    TemplatePlacement.place = function (config, ...args) {
+      const saved = savedRegionPlacements.get(config);
+      return saved ? Promise.resolve(saved) : place.call(this, config, ...args);
+    };
+    regionPlacementAdapters.add(TemplatePlacement);
+  }
+
+  const scene = canvas.scene;
+  let savedConfig;
+  const created = [];
+  let placementError;
+  const matches = activity => activity?.id === activityId && activity.item?.uuid === spell.uuid;
+  const hooks = {
+    "dnd5e.preCreateMeasuredTemplate": (activity, config) => {
+      if (savedConfig || !matches(activity)) return;
+      if (canvas.scene !== scene || config.shapes?.length !== prepared.length) {
+        placementError = new Error("The scene or number of native spell templates changed since placement.");
+        return false;
+      }
+      try {
+        const placements = config.shapes.map((shape, index) =>
+          savedRegionShape(shape, prepared[index], trap.templates[index]?.data, scene.grid));
+        savedRegionPlacements.set(config, placements);
+        savedConfig = config;
+      } catch (error) {
+        placementError = error;
+        return false;
+      }
+    },
+    "dnd5e.createMeasuredTemplate": (activity, regionData) => {
+      if (!savedConfig || !matches(activity)) return;
+      if (canvas.scene !== scene || regionData.length !== 1) {
+        placementError = new Error("The native spell no longer produces a single stationary template Region.");
+        return false;
+      }
+      const [region] = regionData;
+      region.flags[MODULE_ID] = prepared[0].flags[MODULE_ID];
+      if (prepared.every(placement => placement.elevation === prepared[0].elevation)) {
+        region.elevation = { bottom: prepared[0].elevation, top: null };
+      }
+    },
+    "dnd5e.postCreateMeasuredTemplate": (activity, regions) => {
+      if (savedConfig && matches(activity)) created.push(...regions);
+    }
+  };
+  const hookIds = Object.entries(hooks).map(([name, hook]) => [name, Hooks.on(name, hook)]);
   try {
-    const existing = ids.filter(id => canvas.scene.templates?.has?.(id));
-    if (existing.length) await canvas.scene.deleteEmbeddedDocuments("MeasuredTemplate", existing);
+    const result = await callback();
+    if (placementError) throw placementError;
+    if (!created.length) throw new Error("The native D&D5e spell workflow did not create its saved template Region.");
+    return { result, templates: created };
   } catch (error) {
-    console.warn(`${MODULE_ID} | Activated template cleanup failed`, error);
+    await deleteMeasuredTemplates(created);
+    throw error;
+  } finally {
+    for (const [name, id] of hookIds) Hooks.off(name, id);
+    if (savedConfig) savedRegionPlacements.delete(savedConfig);
+  }
+}
+
+function savedRegionShape(shape, placement, savedData, grid) {
+  const pixelsPerUnit = grid.size / grid.distance;
+  const size = shape.size * pixelsPerUnit;
+  const width = (shape.width ?? 5) * pixelsPerUnit;
+  const { x, y, direction: rotation } = placement;
+  const position = { x, y };
+  const type = shape.type;
+  switch (type) {
+    case "circle":
+      return { ...position, type, radius: size };
+    case "cone":
+      return { ...position, type, radius: size, rotation, angle: savedData?.angle ?? CONFIG.MeasuredTemplate.defaults.angle };
+    case "rect":
+    case "rectangle":
+      if (savedData?.t === "ray") return { ...position, type: "line", rotation, length: size, width: size };
+      return { ...position, type: "rectangle", rotation: Math.floor(rotation / 90) * 90, width: size, height: size, anchorX: 0, anchorY: 0 };
+    case "ray":
+    case "line":
+      return { ...position, type: "line", rotation, length: size, width };
+    case "ring":
+      return { ...position, type, radius: size, outerWidth: width, innerWidth: 0 };
+    default:
+      throw new Error(`The saved spell template shape "${type}" cannot be replayed.`);
+  }
+}
+
+export async function deleteMeasuredTemplates(documents) {
+  for (const document of documents ?? []) {
+    const scene = document?.parent ?? canvas.scene;
+    const type = document?.documentName ?? "MeasuredTemplate";
+    const collection = type === "Region" ? scene?.regions : scene?.templates;
+    if (!document?.id || !collection?.has(document.id)) continue;
+    try {
+      await scene.deleteEmbeddedDocuments(type, [document.id]);
+    } catch (error) {
+      console.warn(`${MODULE_ID} | Activated template cleanup failed`, error);
+    }
   }
 }
